@@ -61,23 +61,31 @@ stops at once. For buildings use **12 m and 0.05 m**, with the wavefront explore
   the namespace's.
 - **`slam_toolbox` `map_name` is `map`**, relative: it defaults to `/map`.
 - **The explorers' result check.** On Jazzy they read the wrong field of nav2's action result and logged every goal
-  as failed, though nav2 reported it succeeded (`patch_explorer.py`). Their exploring is unchanged.
+  as failed, though nav2 reported it succeeded (`patch_explorer.py`).
+- **The wavefront explorer's start cell.** It searched from the robot's own map cell and, when that cell was not free,
+  waited for a map in which it was. `slam_toolbox` adds a scan only after 0.1 m or 0.2 rad of travel, so a robot that
+  stopped on a cell no ray had crossed waited forever: in the building's atrium, after three minutes. It now starts
+  from the nearest free cell within 0.5 m (`patch_explorer.py`). Otherwise their exploring is unchanged.
 - **DDS over UDP only** (`FASTDDS_BUILTIN_TRANSPORTS=UDPv4`). Fast DDS's shared-memory transport does not reach
   across containers: without this the robots' stacks, the simulator and the fleet tools miss each other's messages
   without an error.
 
 ## Measured
 
-One MBot in the atrium of the Robotics Building map, 10 minutes, 12 m and 0.05 m, on a 20-thread laptop:
+One MBot in the Robotics Building map, 10 minutes, 12 m and 0.05 m, wavefront explorer, on a 20-thread laptop:
 
-| Explorer | Mapped | Goals reached | Collisions | CPU (one core = 100 %) | Memory |
+| Start | Mapped | Goals reached | Collisions | CPU (one core = 100 %) | Memory |
 |---|---|---|---|---|---|
-| wavefront | 249 m², still growing | 55 of 57 | 0 | 93 % average, 135 % peak | 258 MB |
-| brute force | 200 m², then no progress | 109 of 110 | 0 | 111 % average, 155 % peak | 254 MB |
+| the atrium (the map's robot area) | 348 m² | 97 of 98 | 0 | 110 % average, 157 % peak | 265 MB |
+| the Walk Lab | 346 m² | 59 of 67 | 0 | 95 % average, 159 % peak | 261 MB |
 
-The brute-force explorer always takes the nearest frontier: after five minutes it went back and forth between two
-small unknown pockets 18 cm from the robot that the lidar cannot see into. The wavefront explorer only takes
-frontiers it can reach through mapped free space and kept mapping.
+In the open atrium a third of the lidar's rays find nothing within 12 m. `slam_toolbox` clears no free space along a
+ray without a return, so unknown cells stay close to the robot and the explorer's goals are short (median 0.32 m):
+it maps the atrium in steps rather than strides.
+
+The brute-force explorer always takes the nearest frontier: in the atrium it went back and forth between two small
+unknown pockets 18 cm from the robot that the lidar cannot see into, and stopped mapping at 200 m². The wavefront
+explorer only takes frontiers it can reach through mapped free space.
 
 ## Watching a robot
 
