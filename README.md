@@ -129,6 +129,15 @@ MBot's wheels would not cross the gap at an elevator's sill.
   not moved for 7 s drops its goal, drives half a meter where its lidar sees the most room and goes elsewhere.
 - **Rays without a return** reach `slam_toolbox` (`scan_clear`) as free space up to 12 m. It ignores them otherwise, and in
   a hall the space they crossed stays unknown right up to the robot, which then explores it half a step at a time.
+- **What is too near to be seen.** The lidar's shortest range is 15 cm and the robot's nose is 5 cm ahead of it: against a wall
+  the rays come back empty, as from an open hall, and read as free space the wall was erased and the robot pushed on into it.
+  `building_explorer.py` remembers what it saw within half a meter and gives nav2 (`scan_nav`) those rays as something 16 cm
+  away; `slam_toolbox` gets them as not looked at.
+- **Other robots.** The lidar's plane meets another MBot only at its lidar, 7 cm wide, and a chair at its legs. In `scan_nav`
+  anything that narrow standing by itself has a body of 13 cm round it.
+- **A robot that does not get on** (7 s in one place with a goal) drops the goal, backs off 15 cm when its nose is on something,
+  turns to where its lidar sees room and drives there, further each time it did not help. One with nothing left to explore
+  drives to an elevator it passed, or on to some place of its map.
 - **In a building** (`MBOT_LASER_RANGE` over 5 m) `slam_toolbox` redraws its map every 4 s and keeps a scan every 0.25 m, not
   every second and 0.1 m: it draws the whole map from every scan it kept each time.
 - **Room for other robots.** nav2's costmaps clear old marks with rays that have no return, and the robot counts as 11 cm in

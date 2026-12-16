@@ -48,18 +48,19 @@ def launch_setup(context):
     with open(os.path.join(nav_share, "config", "nav2_params.yaml")) as f:
         theirs = yaml.safe_load(f)
     if LaunchConfiguration("explorer").perform(context) == "wavefront":
-        # Other robots about. Their costmaps clear a mark only with a ray that returns from behind it: in a hall a robot that has
-        # driven on stays an obstacle; a ray without a return clears too. Their 9 cm radius is less than the robot (its rear
-        # corners are 16 cm from the axle's middle) and another robot shows only its lidar's head: more room round everything
-        for name, radius, inflation in (("local_costmap", 0.11, 0.25), ("global_costmap", 0.11, 0.30)):
+        # Other robots about. The costmaps get building_explorer.py's scan_nav: rays without a return reach the maximum range
+        # (they clear a mark; theirs clears only with a ray that returns from behind it, and in a hall a robot that has driven on
+        # stays an obstacle), what stands too near to be seen is still there, and another robot has a body round its lidar.
+        # Their 9 cm radius is less than the robot (its rear corners are 16 cm from the axle's middle)
+        for name, radius, inflation in (("local_costmap", 0.12, 0.25), ("global_costmap", 0.12, 0.30)):
             costmap = theirs[name][name]["ros__parameters"]
-            costmap["obstacle_layer"]["scan"]["inf_is_valid"] = True
             costmap["robot_radius"] = radius
             costmap["inflation_layer"]["inflation_radius"] = inflation
+    nav_scan = "scan_nav" if LaunchConfiguration("explorer").perform(context) == "wavefront" else "scan"
     ours = tempfile.NamedTemporaryFile("w", prefix="nav2_params_", suffix=".yaml", delete=False)
     yaml.safe_dump(theirs, ours); ours.close()
     nav2_params = RewrittenYaml(source_file=ours.name, root_key=ns,
-                                param_rewrites={"topic": "scan", "odom_topic": "odom", "scan_topic": "scan"},
+                                param_rewrites={"topic": nav_scan, "odom_topic": "odom", "scan_topic": "scan"},
                                 convert_types=True)
     # laser_range (m): slam_toolbox's max_laser_range. The MBot team's 3 m suits their classroom arenas; in a building
     # with walls further off the first map is a sliver and their explorer finds no frontier and stops. Empty: theirs.

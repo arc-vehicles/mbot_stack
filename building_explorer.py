@@ -12,6 +12,13 @@ mapped free space to every frontier cell, the clusters of those, the nearest one
   robot, whose nearest frontier is then always half a step away. They are handed to slam_toolbox (scan_clear) as ending just
   past its maximum range, which it takes as free that far and nothing at the end.
 
+What nav2 is given to see (scan_nav, for its costmaps; Sight below):
+- The lidar sees nothing nearer than 15 cm, and its front edge is 5 cm ahead of it: nose on a wall, the rays at the wall come back
+  empty, as they do from an open hall. What it saw there before it came so near is remembered until a ray goes through it.
+- The lidar's plane meets another robot only at its lidar, 7 cm across, and a chair at its legs. Something that narrow, standing
+  by itself, is given a body round it.
+A robot with nothing left to explore and no elevator at hand drives on to some place of its map.
+
 Floors (MBOT_ELEVATORS, on by default where there are any): the building's elevators are ordinary ones, worked by buttons. Over
 each button sticks a button adapter, a SwitchBot Bot: it presses the button when it is told to over Bluetooth, and comes off
 again. A marker beside each tells a robot within a few meters, in sight, where it is. The robot uses what a robot there would have:
@@ -51,6 +58,8 @@ _spec = importlib.util.spec_from_file_location("wavefront_frontier_explorer", _p
 _theirs = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_theirs)
 
+BLIND = 0.155          # m: the lidar's shortest range, and a little
+BODY = 0.13            # m: what stands round another robot's lidar, or a chair's leg
 HALF_WIDTH = 0.13      # m: half the robot's width and a finger
 NOSE = 0.06            # m: its front edge ahead of base_footprint
 EIGHT = np.ones((3, 3), dtype=bool)
@@ -58,6 +67,49 @@ EIGHT = np.ones((3, 3), dtype=bool)
 
 def wrap(a):
     return math.atan2(math.sin(a), math.cos(a))
+
+
+class Sight:
+    """The scan as it is used: ranges by the angle from the robot's heading, what is too near to be seen put back."""
+    def __init__(self):
+        self.near = np.zeros((0, 3))        # x, y (odom), when: what it saw within half a meter
+
+    def see(self, r, inc, pose, t):
+        """r: ranges, ray i at i * inc from the heading, inf where nothing came back. Returns r with inf as 99, and the rays that
+        came back empty because something stands too near."""
+        n = len(r); x, y, yaw = pose; empty = ~np.isfinite(r); out = np.where(empty, 99.0, r); blind = np.zeros(n, dtype=bool)
+        if len(self.near):
+            dx, dy = self.near[:, 0] - x, self.near[:, 1] - y
+            d = np.hypot(dx, dy); k = np.round(np.mod(np.arctan2(dy, dx) - yaw, 2 * math.pi) / inc).astype(int) % n
+            hidden = empty[k] & (d < BLIND + 0.06) & (t - self.near[:, 2] < 60.0)
+            for i in range(-4, 5):          # nearer, the same points lie further apart
+                blind[(k[hidden] + i) % n] = True
+            self.near = self.near[hidden]
+            blind &= empty
+        close = np.nonzero(~empty & (r < 0.45))[0]
+        if len(close):
+            a = yaw + close * inc
+            self.near = np.vstack([self.near, np.column_stack([x + r[close] * np.cos(a), y + r[close] * np.sin(a), np.full(len(close), t)])])
+        out[blind] = 0.11
+        return out, blind
+
+    @staticmethod
+    def bodies(r, inc):
+        """r with a body round everything narrow that stands by itself."""
+        n = len(r); cut = np.nonzero(np.abs(r - np.roll(r, 1)) > 0.10)[0]       # a new thing begins at each of these
+        out = r.copy()
+        if len(cut) < 2:
+            return out
+        length = np.mod(np.roll(cut, -1) - cut, n)
+        mid = (cut + length // 2) % n; last = (cut + length - 1) % n
+        before, after = r[(cut - 1) % n], r[(last + 1) % n]
+        for i in np.nonzero((r[mid] < 2.5) & (length * inc * r[mid] < 0.115) & (before > r[cut] + 0.1) & (after > r[last] + 0.1))[0]:
+            c = float(r[mid[i]]) + 0.03; half = math.asin(min(1.0, BODY / max(c, BODY)))
+            k = np.arange(-int(half / inc), int(half / inc) + 1); b = k * inc
+            to = c * np.cos(b) - np.sqrt(np.maximum(0.0, BODY ** 2 - (c * np.sin(b)) ** 2))
+            j = (cut[i] + (length[i] - 1) // 2 + k) % n
+            out[j] = np.minimum(out[j], np.maximum(to, BLIND + 0.005))
+        return out
 
 
 class BuildingExplorer(_theirs.WavefrontFrontierExplorer):
@@ -78,6 +130,8 @@ class BuildingExplorer(_theirs.WavefrontFrontierExplorer):
         self.press_pub = self.create_publisher(String, "press_button", 10)
         self.hole = float(os.environ.get("MBOT_HOLE_M2", "0.25"))
         self.clear_pub = self.create_publisher(LaserScan, "scan_clear", best)
+        self.nav_pub = self.create_publisher(LaserScan, "scan_nav", best)
+        self.sight = Sight()
         self.create_subscription(LaserScan, "scan", self.on_scan, best)
         self.create_subscription(String, "button_tags", self.on_tags, 10)
         self.reset_map = self.create_client(Reset, "slam_toolbox/reset")
@@ -141,8 +195,7 @@ class BuildingExplorer(_theirs.WavefrontFrontierExplorer):
                 self.min_frontier_distance = max(0.1, self.min_frontier_distance * 0.8)
                 self.goal_clearance = max(res, self.goal_clearance * 0.8)
             self.get_logger().info("No frontier to go to" if len(xs) else "No frontiers found: this floor is explored")
-            self.retry_at = self.now() + 5.0
-            return
+            return self.drive_on(occ, labels == labels[gy, gx], walls, px, py)
         wx, wy, d = wx[ok], wy[ok], d[ok]
         if self.stuck:
             # the nearest one did not work: another, any
@@ -159,6 +212,21 @@ class BuildingExplorer(_theirs.WavefrontFrontierExplorer):
         self.recent_goals.append(best[:2])
         self.nothing_left = 0
         self.send_goal(best[0], best[1])
+
+    def drive_on(self, occ, free, walls, px, py):
+        """Nothing to explore from here: to an elevator it passed, or to some place of the map it knows, and see again."""
+        if self.elevators_on and self.landing and self.now() > self.next_ride and self.nothing_left > 2:
+            x, y, yaw = self.rng.choice(list(self.landing.values()))
+            self.next_ride = self.now() + 20.0
+            return self.send_goal(x + 1.5 * math.cos(yaw), y + 1.5 * math.sin(yaw), wrap(yaw + math.pi))
+        res = self.map.info.resolution; o = self.map.info.origin.position
+        ys, xs = np.nonzero(free & ~walls)
+        wx, wy = xs * res + o.x, ys * res + o.y
+        far = np.hypot(wx - px, wy - py) > 1.5
+        if not far.any():
+            return self.get_out()           # hemmed in
+        i = self.rng.choice(np.nonzero(far)[0])
+        self.send_goal(float(wx[i]), float(wy[i]))
 
     def send_goal(self, x, y, yaw=None):
         if not self.nav_client.server_is_ready():
@@ -226,26 +294,30 @@ class BuildingExplorer(_theirs.WavefrontFrontierExplorer):
                 if waiting < self.max_waiting and self.rng.random() < 0.6 / (1 + waiting):
                     return self.start_ride("floor explored" if self.nothing_left > 1 else "elevator near")
                 self.next_ride = t + self.rng.uniform(8.0, 25.0)
-        if self.elevators_on and self.nothing_left > 2 and self.landing and not self.navigating and t > self.next_ride:
-            x, y, yaw = self.rng.choice(list(self.landing.values()))   # back to an elevator it passed
-            self.next_ride = t + 20.0
-            return self.send_goal(x + 1.5 * math.cos(yaw), y + 1.5 * math.sin(yaw), wrap(yaw + math.pi))
         if self.retry_at and t > self.retry_at and not self.navigating:
             self.explore()
 
     def get_out(self):
-        """It stands where nav2 sees no way on (robots close by): drop the goal, half a meter where its lidar sees the most
-        room, then somewhere else."""
+        """It stands where nav2 sees no way on (robots close by, its nose on something): drop the goal, back off a hand's width,
+        half a meter where its lidar sees the most room (further each time that did not help), then somewhere else."""
         self.stuck += 1
         if self.goal_handle:
             self.goal_handle.cancel_goal_async()
-        self.escape = {"since": self.now(), "yaw": None, "from": None}
+        self.escape = {"since": self.now(), "yaw": None, "from": None, "back": None, "go": min(1.5, 0.3 + 0.2 * self.stuck)}
 
     def escape_step(self):
         e = self.escape; t = self.now() - e["since"]
         if self.points is None or t < 0.6:
             return
         x, y, yaw = self.pose()
+        if e["back"] is None:
+            e["back"] = (x, y)
+        if e["back"] and e["yaw"] is None:
+            if self.ahead() < 0.12 and self.behind() > 0.05 and t < 2.2 and math.hypot(x - e["back"][0], y - e["back"][1]) < 0.15:
+                c = Twist(); c.linear.x = -0.15
+                self.cmd.publish(c)
+                return
+            e["since"] = self.now() - 0.6; t = 0.6
         if e["yaw"] is None:
             a, r = self.points; ways = []
             for h in np.linspace(-math.pi, math.pi, 24, endpoint=False):
@@ -259,7 +331,7 @@ class BuildingExplorer(_theirs.WavefrontFrontierExplorer):
         free = self.ahead()
         if abs(err) > 0.2 and t < 5.0:
             c.angular.z = math.copysign(max(0.6, min(1.6, 2.5 * abs(err))), err)
-        elif free > 0.08 and gone < 0.5 and t < 8.0:
+        elif free > 0.08 and gone < e["go"] and t < 6.0 + 6.0 * e["go"]:
             c.linear.x = min(0.22, free); c.angular.z = 1.5 * err
         else:
             self.halt(); self.escape = None; self.navigating = False
@@ -273,20 +345,21 @@ class BuildingExplorer(_theirs.WavefrontFrontierExplorer):
         return q.translation.x, q.translation.y, 2.0 * math.atan2(q.rotation.z, q.rotation.w)
 
     def on_scan(self, m):
-        r = np.asarray(m.ranges, dtype=np.float32)
-        if not self.ride or self.ride["phase"] in ("approach", "line_up", "call", "wait", "leave"):
-            # (in a car there is nothing to map: slam_toolbox gets no scan of it, and none of the way in)
-            m.ranges = array("f", np.where(np.isfinite(r), r, m.range_max - 0.05).astype(np.float32).tobytes())
-            self.clear_pub.publish(m)
-        if not self.ride and not self.escape:
-            self.points = None
-            return
-        a = m.angle_min + m.angle_increment * np.arange(len(r)) + math.pi      # lidar_link is turned half round
+        r = np.asarray(m.ranges, dtype=np.float32); inc = m.angle_increment
         try:
-            self.scan_pose = self.pose()       # where it stood for this scan: it may turn 15 degrees before the next
+            pose = self.pose()                 # where it stood for this scan: it may turn 15 degrees before the next
         except TransformException:
             return
-        self.points = (a, np.where(np.isfinite(r), r, 99.0))
+        seen, blind = self.sight.see(r, inc, pose, self.now())      # (ray 0 looks ahead: lidar_link is turned half round)
+        far = m.range_max - 0.05
+        m.ranges = array("f", np.minimum(np.where(blind, BLIND + 0.005, self.sight.bodies(seen, inc)), far).astype(np.float32).tobytes())
+        self.nav_pub.publish(m)
+        if not self.ride or self.ride["phase"] in ("approach", "line_up", "call", "wait", "leave"):
+            # (in a car there is nothing to map: slam_toolbox gets no scan of it, and none of the way in)
+            m.ranges = array("f", np.where(blind, 0.0, np.minimum(seen, far)).astype(np.float32).tobytes())     # 0: not looked at
+            self.clear_pub.publish(m)
+        self.scan_pose = pose
+        self.points = (m.angle_min + inc * np.arange(len(r)) + math.pi, seen)
 
     def on_tags(self, m):
         try:
@@ -340,6 +413,15 @@ class BuildingExplorer(_theirs.WavefrontFrontierExplorer):
         x, y = r * np.cos(a), r * np.sin(a)
         m = (np.abs(y) < HALF_WIDTH) & (x > 0.0)
         return float(x[m].min() - NOSE) if m.any() else 9.0
+
+    def behind(self):
+        """Free way behind its rear edge, m."""
+        if self.points is None:
+            return 0.0
+        a, r = self.points
+        x, y = r * np.cos(a), r * np.sin(a)
+        m = (np.abs(y) < HALF_WIDTH) & (x < 0.0)
+        return float(-x[m].max() - 0.126) if m.any() else 9.0
 
     def doors_open(self, bank):
         """Its lidar sees through the doorway: past the door's plane, across its middle."""
