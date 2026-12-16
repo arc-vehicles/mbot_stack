@@ -1,0 +1,42 @@
+cff-version: 1.2.0
+message: "If you use the MBot stack in your work, please cite it as below."
+type: software
+title: "MBot stack: the University of Michigan MBot's navigation for ARC NEXUS, one container per robot"
+abstract: >-
+  Runs the University of Michigan MBot's own navigation (slam_toolbox mapping, nav2 with the MBot team's
+  parameters and their frontier explorers) against ARC NEXUS's simulated MBots, one container per robot in its
+  own ROS 2 namespace, so dozens of MBots can map and explore a building together. Adds the namespacing the MBot
+  team's single-robot launch files lack, a building profile for their arena-tuned SLAM and a fix to their
+  explorers' result check on ROS 2 Jazzy.
+authors:
+  - name: "Sean Rice - University of Michigan"
+version: 0.1.0
+date-released: 2026-12-15
+license: CC-BY-NC-4.0
+repository-code: "https://github.com/arc-vehicles/mbot_stack"
+url: "https://github.com/arc-vehicles/mbot_stack"
+keywords:
+  - MBot
+  - ROS 2
+  - nav2
+  - slam_toolbox
+  - frontier exploration
+  - multi-robot
+  - robotics simulation
+references:
+  - type: software
+    title: "mbot_ros2_ws: MBot ROS 2 Jazzy workspace"
+    authors:
+      - name: "University of Michigan Robotics MBot project"
+    url: "https://github.com/mbot-project/mbot_ros2_ws"
+  - type: software
+    title: "Nav2"
+    authors:
+      - name: "Open Navigation LLC and the Nav2 contributors"
+    url: "https://github.com/ros-navigation/navigation2"
+  - type: software
+    title: "slam_toolbox"
+    authors:
+      - family-names: Macenski
+        given-names: Steve
+    url: "https://github.com/SteveMacenski/slam_toolbox"
