@@ -1,21 +1,32 @@
 """One MBot's stack in its namespace (mbot_NNN): robot_state_publisher (the MBot URDF), slam_toolbox (online async
 mapping, the MBot team's parameters), nav2 (controller, planner, behaviors, BT navigator with the MBot team's
-nav2_params.yaml) and, with explore:=true, the MBot team's brute-force frontier explorer.
+nav2_params.yaml) and, with explore:=true, one of the MBot team's frontier explorers.
 
 The MBot team's files name /scan, /odom, /tf and /tf_static absolutely (one robot per ROS graph): here every node runs
 in the robot's namespace, its parameter files rewritten under it (nav2_common RewrittenYaml) with scan, odom relative,
 and /tf, /tf_static remapped to the namespace's, as the sim's MBots publish them (/mbot_NNN/scan, /mbot_NNN/odom,
 /mbot_NNN/tf with odom -> base_footprint; cmd_vel read on /mbot_NNN/cmd_vel).
+
+Many robots on one ROS domain (measured: 12 stacks of nine processes each did not all start):
+- robot_state_publisher, nav2's four servers and their lifecycle manager run in one process
+  (component_container_isolated: every node keeps its own executor thread), so a robot is four DDS participants
+  (that process, slam_toolbox, the explorer, launch) instead of nine;
+- /parameter_events stays in the robot's namespace: every rclcpp node publishes it and subscribes to it, so on the
+  global name every node of every robot is matched, reliably, with every other robot's;
+- launch's first requests (load the nodes, configure slam_toolbox) go out 5 s after the processes start: a service
+  answers once, and Fast DDS drops the answer when it has not yet matched the client's reply reader; launch then
+  waits forever (entrypoint.sh restarts a stack that still does not come up).
 """
 import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, EmitEvent, OpaqueFunction, RegisterEventHandler
+from launch.actions import DeclareLaunchArgument, EmitEvent, OpaqueFunction, RegisterEventHandler, TimerAction
 from launch.conditions import IfCondition
 from launch.events import matches_action
 from launch.substitutions import Command, LaunchConfiguration
-from launch_ros.actions import LifecycleNode, Node
+from launch_ros.actions import ComposableNodeContainer, LifecycleNode, LoadComposableNodes, Node
+from launch_ros.descriptions import ComposableNode
 from launch_ros.event_handlers import OnStateTransition
 from launch_ros.events.lifecycle import ChangeState
 from launch_ros.parameter_descriptions import ParameterValue
@@ -28,7 +39,9 @@ def launch_setup(context):
     explore = LaunchConfiguration("explore")
     nav_share = get_package_share_directory("mbot_navigation")
     desc_share = get_package_share_directory("mbot_description")
-    remaps = [("/tf", "tf"), ("/tf_static", "tf_static")]
+    # /parameter_events is global: every rclcpp node publishes it and subscribes to it (its time source), so with many
+    # robots on one domain every node is matched, reliably, with every other robot's; kept in the robot's namespace
+    remaps = [("/tf", "tf"), ("/tf_static", "tf_static"), ("/parameter_events", "parameter_events")]
 
     nav2_params = RewrittenYaml(source_file=os.path.join(nav_share, "config", "nav2_params.yaml"), root_key=ns,
                                 param_rewrites={"topic": "scan", "odom_topic": "odom", "scan_topic": "scan"},
@@ -62,22 +75,30 @@ def launch_setup(context):
         entities=[EmitEvent(event=ChangeState(lifecycle_node_matcher=matches_action(slam),
                                               transition_id=Transition.TRANSITION_ACTIVATE))]))
 
-    def nav(pkg, exe, name):
-        return Node(package=pkg, executable=exe, name=name, namespace=ns, output="screen", remappings=remaps,
-                    parameters=[nav2_params])
+    def comp(pkg, plugin, name, params):
+        return ComposableNode(package=pkg, plugin=plugin, name=name, namespace=ns, parameters=params,
+                              remappings=remaps)
+
+    # one process for robot_state_publisher, nav2 and its lifecycle manager; the nodes are loaded 5 s after it starts
+    container = ComposableNodeContainer(
+        name="mbot_container", namespace=ns, package="rclcpp_components", executable="component_container_isolated",
+        output="screen", remappings=remaps, composable_node_descriptions=[])
+    load = TimerAction(period=5.0, actions=[LoadComposableNodes(target_container=f"/{ns.perform(context)}/mbot_container",
+                                                                composable_node_descriptions=[
+            comp("robot_state_publisher", "robot_state_publisher::RobotStatePublisher", "robot_state_publisher",
+                 [{"robot_description": robot_description, "use_sim_time": False}]),
+            comp("nav2_controller", "nav2_controller::ControllerServer", "controller_server", [nav2_params]),
+            comp("nav2_planner", "nav2_planner::PlannerServer", "planner_server", [nav2_params]),
+            comp("nav2_behaviors", "behavior_server::BehaviorServer", "behavior_server", [nav2_params]),
+            comp("nav2_bt_navigator", "nav2_bt_navigator::BtNavigator", "bt_navigator", [nav2_params]),
+            comp("nav2_lifecycle_manager", "nav2_lifecycle_manager::LifecycleManager", "lifecycle_manager_navigation",
+                 [{"use_sim_time": False, "autostart": True,
+                   "node_names": ["controller_server", "planner_server", "behavior_server", "bt_navigator"]}]),
+        ])])
 
     return [
-        Node(package="robot_state_publisher", executable="robot_state_publisher", namespace=ns, output="screen",
-             remappings=remaps, parameters=[{"robot_description": robot_description, "use_sim_time": False}]),
-        slam, slam_configure, slam_activate,
-        nav("nav2_controller", "controller_server", "controller_server"),
-        nav("nav2_planner", "planner_server", "planner_server"),
-        nav("nav2_behaviors", "behavior_server", "behavior_server"),
-        nav("nav2_bt_navigator", "bt_navigator", "bt_navigator"),
-        Node(package="nav2_lifecycle_manager", executable="lifecycle_manager", name="lifecycle_manager_navigation",
-             namespace=ns, output="screen",
-             parameters=[{"use_sim_time": False, "autostart": True,
-                          "node_names": ["controller_server", "planner_server", "behavior_server", "bt_navigator"]}]),
+        slam, TimerAction(period=5.0, actions=[slam_configure]), slam_activate,
+        container, load,
         # explorer: the MBot team's two, bruteforce (nearest frontier) or wavefront (nearest frontier reachable through
         # mapped free space); their README switches between them
         Node(package="mbot_navigation",
