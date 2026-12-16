@@ -13,7 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ros-jazzy-nav2-common ros-jazzy-nav2-msgs ros-jazzy-nav2-costmap-2d ros-jazzy-nav2-controller \
       ros-jazzy-nav2-planner ros-jazzy-nav2-behaviors ros-jazzy-nav2-bt-navigator ros-jazzy-nav2-behavior-tree \
       ros-jazzy-nav2-lifecycle-manager ros-jazzy-nav2-theta-star-planner ros-jazzy-nav2-graceful-controller \
-      ros-jazzy-slam-toolbox ros-jazzy-robot-state-publisher ros-jazzy-xacro \
+      ros-jazzy-slam-toolbox ros-jazzy-robot-state-publisher ros-jazzy-xacro python3-scipy \
     && rm -rf /var/lib/apt/lists/*
 
 ARG MBOT_ROS2_WS_COMMIT=44a95a76b9109a37876288f1c68a875d5b157947
@@ -27,10 +27,11 @@ RUN mkdir -p src && tar -xzf /tmp/mbot_ros2_ws.tar.gz -C /tmp \
     && . /opt/ros/jazzy/setup.sh && colcon build --packages-select mbot_description mbot_navigation \
     && rm -rf build log
 
-COPY mbot_stack.launch.py /opt/mbot_stack/mbot_stack.launch.py
+COPY mbot_stack.launch.py building_explorer.py fastdds.xml /opt/mbot_stack/
 COPY entrypoint.sh /entrypoint.sh
 ENV RMW_IMPLEMENTATION=rmw_fastrtps_cpp
 # UDP only: Fast DDS prefers shared memory between processes on one host, which does not reach across containers (nor
 # the simulator's own Fast DDS through a shared /dev/shm): robots' stacks, the simulator and the fleet tools talk UDP.
 ENV FASTDDS_BUILTIN_TRANSPORTS=UDPv4
+ENV FASTRTPS_DEFAULT_PROFILES_FILE=/opt/mbot_stack/fastdds.xml
 ENTRYPOINT ["/entrypoint.sh"]

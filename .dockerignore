@@ -2,4 +2,6 @@
 !Dockerfile
 !entrypoint.sh
 !mbot_stack.launch.py
+!building_explorer.py
 !patch_explorer.py
+!fastdds.xml

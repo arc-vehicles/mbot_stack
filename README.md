@@ -11,7 +11,7 @@ Each container runs the MBot team's software from [mbot-project/mbot_ros2_ws](ht
 | `robot_state_publisher` | the MBot Classic URDF: `base_footprint` → `base_link` → `lidar_link`, `camera` |
 | `slam_toolbox` (online async) | builds the robot's map from its lidar and odometry, publishes `map` → `odom` |
 | nav2: controller (graceful), planner (Theta\*), behaviors, BT navigator | drives the robot to goals with the MBot team's `nav2_params.yaml` |
-| frontier explorer (brute force or wavefront) | sends the robot to the edge of what it has mapped, until nothing is left |
+| frontier explorer (brute force or wavefront) | sends the robot to the edge of what it has mapped, until nothing is left; the wavefront one is `building_explorer.py`, the MBot team's made light for many robots, and it rides elevators |
 
 The MBot team's packages are fetched at a pinned commit when the image is built; they are not part of this
 repository.
@@ -50,6 +50,9 @@ docker run -d --name mbot-stack-101 --network host -e ROS_DOMAIN_ID=0 \
 | `MBOT_MAP_RESOLUTION` | the MBot team's 0.01 | `slam_toolbox` map cell size, m |
 | `MBOT_START_TIMEOUT` | `600` | seconds a start may take until nav2 reports its nodes active (with a discovery server: `120`) |
 | `MBOT_START_TRIES` | `5` | starts before the container gives up and exits 1 |
+| `MBOT_IDS` | | `101-160` or `101,103,110-119`: all those robots' stacks in this one container (below) |
+| `MBOT_ELEVATORS` | `true` | with the wavefront explorer: ride the building's elevators (`false`: stay on the floor) |
+| `MBOT_FLOOR_SECONDS` | `180` | how long a robot explores a floor before it takes an elevator it meets |
 
 The defaults are the MBot team's, tuned for their classroom arenas, where walls are within 3 m. In a building
 those settings give a map of single beams (720 beams are 9 cm apart at 10 m; the cells are 1 cm) and the explorer
@@ -57,44 +60,56 @@ stops at once. For buildings use **12 m and 0.05 m**, with the wavefront explore
 
 ## Many robots
 
-One container per robot, all on one ROS domain with the simulator. Two things make that work for dozens of robots on
-a host and hundreds across hosts:
+**One container per host.** `MBOT_IDS=101-200` runs a hundred robots' stacks in one container, started a second apart,
+each robot's output in `/logs/mbot_<id>.log` inside it; the container itself prints the starts, the elevator rides and,
+every minute, how many are up and how many goals they have reached.
 
-**A Fast DDS discovery server.** With ROS 2's default discovery every process announces itself to every other one:
-the traffic grows with the square of the number of robots, and 24 robots on one host spend their first four minutes
-in it (measured below). A discovery server tells each process only of those it shares a topic with: a robot's stack
-then knows its own nodes and the simulator, nothing of the other robots, and nothing is sent by multicast. Start one
-beside the simulator and name it to the simulator and to every stack:
+**Fast DDS discovery servers.** With ROS 2's default discovery every process announces itself to every other one, and
+the traffic grows with the square of the number of robots. A discovery server tells each process only of those it
+shares a topic with: a robot's stack knows its own nodes and the simulator, nothing of the other robots, and nothing
+is multicast. Give the container the host's own address and it runs the servers itself, one for every 35 robots
+(`MBOT_PER_DISCOVERY`; one server that two hundred processes join at once never catches up): the k-th at port + k, its
+server id the address's last number + k.
 
 ```bash
-# the server (any host the stacks and the simulator reach; here the simulator's, 192.168.1.10)
-docker run -d --name mbot-discovery --network host --entrypoint bash mbot-stack \
-  -c 'source /opt/ros/jazzy/setup.bash && exec fastdds discovery -i 0 -l 192.168.1.10 -p 11811'
+# on 192.168.1.25: robots 101-200 and their three discovery servers, ids 25, 26, 27
+docker run -d --name mbots --network host -e ROS_DOMAIN_ID=101 -e ROS_DISCOVERY_SERVER=192.168.1.25:11811 -e MBOT_IDS=101-200 \
+  -e MBOT_START_TIMEOUT=180 -e MBOT_LASER_RANGE=12 -e MBOT_MAP_RESOLUTION=0.05 -e MBOT_EXPLORER=wavefront mbot-stack
 
-# the simulator: the same variable in its environment (its Fast DDS reads it)
-ROS_DISCOVERY_SERVER=192.168.1.10:11811 ./ArcNexusServer.sh ... -Robots=200
-
-# each robot's stack
-docker run -d --name mbot-stack-101 --network host -e ROS_DOMAIN_ID=0 -e ROS_DISCOVERY_SERVER=192.168.1.10:11811 \
-  -e MBOT_START_TIMEOUT=120 -e MBOT_ID=101 -e MBOT_LASER_RANGE=12 -e MBOT_MAP_RESOLUTION=0.05 \
-  -e MBOT_EXPLORER=wavefront mbot-stack
+# the simulator: every host's servers, each at the place in the list that is its id
+ROS_DISCOVERY_SERVER=$(python3 -c "L=['']*28; [L.__setitem__(25+k, f'192.168.1.25:{11811+k}') for k in range(3)]; print(';'.join(L))") \
+  ARCIS_DDS_DOMAIN=101 ARCIS_DDS_SOCKET_MB=16 ./uom_ue5Server.sh /Game/FRB/Building -RobotFloors=1:40,2:20,3:20,4:20 -RobotSpacing=100
 ```
 
-A tool that lists or echoes topics (`ros2 topic list`) needs `ROS_SUPER_CLIENT=TRUE` beside `ROS_DISCOVERY_SERVER`;
-one that subscribes to named topics, like the monitors below, does not.
+At most about **100 robots a host**: a robot takes a quarter of a processor (an EPYC thread) up to there, and several
+times that above 110. `fastdds.xml` lets a host hold more than the 100 processes at which Fast DDS stops looking for a
+free port (25 robots: the next stack starts and hears nothing).
+
+A tool that lists or echoes topics (`ros2 topic list`) needs `ROS_SUPER_CLIENT=TRUE` beside `ROS_DISCOVERY_SERVER`.
 
 **A stack that starts again.** nav2's lifecycle manager brings its servers up once; when one request of that bringup
-is lost on a busy host it aborts, and the stack would stay up without navigation. The container watches its own
-start: when nav2 reports the abort, or has not reported its nodes active within `MBOT_START_TIMEOUT` seconds, it
-starts the stack again, up to `MBOT_START_TRIES` times, and exits 1 if none came up. The default of 600 s suits
-default discovery, where two dozen robots on a host need minutes to find their own nodes and a restart only adds
-traffic; with a discovery server a start takes seconds, and 120 s recovers a stuck stack sooner.
+is lost on a busy host it aborts, and the stack would stay up without navigation. Each stack watches its own start:
+when nav2 reports the abort, or has not reported its nodes active within `MBOT_START_TIMEOUT` seconds, it starts again,
+up to `MBOT_START_TRIES` times.
 
-A robot is four DDS participants (nav2 with `robot_state_publisher` in one process, `slam_toolbox`, the explorer,
-launch). Fast DDS gives every participant on a host its own ports in the domain's range of 250: past about 120
-participants on one host (30 robots) they run into the next domain's range, so leave the next domain id free.
+## Elevators
 
-For long runs give the containers a log limit (`--log-opt max-size=10m --log-opt max-file=2`).
+In the Robotics Building the robots change floors by themselves. The elevators are ordinary ones, worked by their
+buttons. Beside each button sticks a [SwitchBot Bot](https://www.switch-bot.com/products/switchbot-bot), a Bluetooth
+button pusher of 43 x 37 x 24 mm that can be put up and taken off without touching the elevator; a robot near one
+triggers it. `building_explorer.py` uses what a robot there would have:
+
+| Topic | Direction | What |
+|---|---|---|
+| `/mbot_NNN/button_tags` | simulator → robot | the Bots it finds within 5 m in sight, where each and its doorway are, what became of a trigger; in a car with open doors, the floor number on the door jamb |
+| `/mbot_NNN/press_button` | robot → simulator | `{"seq": 4, "id": "south_2_up"}`: trigger that Bot |
+| `/mbot_NNN/scan` | simulator → robot | whether the doors stand open, who is in the way |
+
+It calls from beside the doors, lets everybody out first, rides along the side wall, gets out where the jamb shows its
+floor, and starts a new map there (the floors lie over one another; one map would mix them).
+
+Two things are simpler than in the building: a Bot does not say where it is (a tag stuck next to it would), and the
+MBot's wheels would not cross the gap at an elevator's sill.
 
 ## What this stack changes from the MBot team's launch
 
@@ -109,6 +124,15 @@ For long runs give the containers a log limit (`--log-opt max-size=10m --log-opt
   waited for a map in which it was. `slam_toolbox` adds a scan only after 0.1 m or 0.2 rad of travel, so a robot that
   stopped on a cell no ray had crossed waited forever: in the building's atrium, after three minutes. It now starts
   from the nearest free cell within 0.5 m (`patch_explorer.py`). Otherwise their exploring is unchanged.
+- **The wavefront explorer.** `building_explorer.py` extends the MBot team's class. The same search on the whole map at
+  once instead of cell by cell in Python; unknown specks under 0.25 m² between two rays are no frontier; a robot that has
+  not moved for 7 s drops its goal, drives half a meter where its lidar sees the most room and goes elsewhere.
+- **Rays without a return** reach `slam_toolbox` (`scan_clear`) as free space up to 12 m. It ignores them otherwise, and in
+  a hall the space they crossed stays unknown right up to the robot, which then explores it half a step at a time.
+- **In a building** (`MBOT_LASER_RANGE` over 5 m) `slam_toolbox` redraws its map every 4 s and keeps a scan every 0.25 m, not
+  every second and 0.1 m: it draws the whole map from every scan it kept each time.
+- **Room for other robots.** nav2's costmaps clear old marks with rays that have no return, and the robot counts as 11 cm in
+  radius, not 9: its rear corners are 16 cm out, and another robot shows only its lidar's head.
 - **nav2 in one process.** `robot_state_publisher`, nav2's four servers and their lifecycle manager are components
   of one container process (each with its own executor thread) instead of six processes: fewer DDS participants.
 - **`/parameter_events` in the robot's namespace.** Every C++ node publishes that topic and subscribes to it; on its
@@ -128,31 +152,30 @@ One MBot in the Robotics Building map, 10 minutes, 12 m and 0.05 m, wavefront ex
 | the atrium (the map's robot area) | 348 m² | 97 of 98 | 0 | 110 % average, 157 % peak | 265 MB |
 | the Walk Lab | 346 m² | 59 of 67 | 0 | 95 % average, 159 % peak | 261 MB |
 
-In the open atrium a third of the lidar's rays find nothing within 12 m. `slam_toolbox` clears no free space along a
-ray without a return, so unknown cells stay close to the robot and the explorer's goals are short (median 0.32 m):
-it maps the atrium in steps rather than strides.
+(Measured before rays without a return counted as free space, above: that robot drove 23 m in its ten minutes.)
 
 The brute-force explorer always takes the nearest frontier: in the atrium it went back and forth between two small
 unknown pockets 18 cm from the robot that the lidar cannot see into, and stopped mapping at 200 m². The wavefront
 explorer only takes frontiers it can reach through mapped free space.
 
-### 12 and 24 robots on one host
+### 500 robots on six hosts
 
-All robots in the atrium, their stacks and the simulator on the same 20-thread laptop, 10 minutes, all stacks started
-within half a minute:
+The Robotics Building's four levels, 20 minutes, the simulator on one machine (2x Xeon Silver 4410Y), the stacks in one
+container on each of six hosts (110 robots on each of two large ones, 70 on each of four with an EPYC 9124):
 
-| Robots | Discovery | Stacks with nav2 up | UDP on the host | Mapped, median | CPU a stack | Memory a stack |
-|---|---|---|---|---|---|---|
-| 12, nine processes a robot (before the changes above) | default | 7 of 12 | 530,000 packets/s, 90,000 dropped/s for 4 minutes | 235 m² | 1.09 cores | 494 MB |
-| 24 | default | 24 of 24, after 3 to 4.5 minutes | 120,000 to 220,000 packets/s for 4 minutes, then 23,000 | 182 m² | 0.59 cores | 399 MB |
-| 24 | discovery server | 24 of 24, within 53 s | 10,000 packets/s | 205 m² in 8 minutes | 0.59 cores | 216 MB |
+| | |
+|---|---|
+| Stacks up | 495 of 500 |
+| Goals reached | 7,369 |
+| Driven | 16.1 km |
+| Elevator rides from one floor to another | 17, a median of 61 s in the car |
+| Robots that fell | none (low boards stand across the stairs and exits) |
+| Simulator | 19 to 22 frames a second, every lidar at its 5.5 scans a second |
+| Network out of the simulator | 180 Mb/s |
+| A robot's stack | a quarter of an EPYC thread, 0.27 GB |
 
-With 24 robots the laptop is the limit, not the stacks: every thread is busy and the simulator falls from 60 to
-about 20 frames a second. A stack with a free core takes 0.7 to 0.8 of it (12 robots: 0.83), about half of that in the
-explorer, which searches the whole map in Python.
-
-The robots see each other only as lidar heads, 7 cm wide, as real MBots would: nearly all contacts in these runs are
-robot against robot (720 of 723 with 24 robots).
+Two elevators are few for 500 robots: most that wanted one gave up waiting and went on exploring their floor, and three
+stayed in a car for minutes.
 
 ## Watching a robot
 

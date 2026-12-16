@@ -10,15 +10,47 @@
 # the container exits 1. The timeout is long on purpose: with ROS 2's default discovery two dozen robots on a host
 # take minutes to find their own nodes, and starting a slow stack again only adds to that traffic (measured: 120 s
 # kept 24 robots restarting for ten minutes). With a discovery server a start takes seconds: 120 is plenty there.
+#
+# MBOT_IDS=101-160 (or 101,103,110-119): all those robots' stacks in this one container, MBOT_STAGGER (1) s apart, each robot's
+#   output in /logs/mbot_<id>.log; the container prints the starts, the elevator rides and, every minute, how many are up.
+#   With ROS_DISCOVERY_SERVER=<this host's own address>:<port> the container runs the Fast DDS discovery servers of its robots
+#   itself, one for every MBOT_PER_DISCOVERY (35) robots: a server that two hundred participants join at once falls behind for
+#   good. The k-th has port + k and the server id <the address's last number> + k; the simulator is told all of them (README).
+if [ -n "${MBOT_IDS:-}" ]; then
+  source /opt/ros/jazzy/setup.bash
+  own=; per=${MBOT_PER_DISCOVERY:-35}
+  if [[ "${ROS_DISCOVERY_SERVER:-}" =~ ^([0-9.]+):([0-9]+)$ ]]; then
+    ip=${BASH_REMATCH[1]}; port=${BASH_REMATCH[2]}; n=${ip##*.}
+    [[ " $(hostname -I) 127.0.0.1 " == *" $ip "* ]] && own=1
+  fi
+  mkdir -p /logs; ids=(); pids=(); for part in ${MBOT_IDS//,/ }; do ids+=($(seq "${part%-*}" "${part#*-}")); done; unset MBOT_IDS
+  trap 'kill -TERM $(jobs -p) 2>/dev/null; wait; exit 0' TERM INT
+  for i in "${!ids[@]}"; do
+    id=${ids[$i]}
+    if [ -n "$own" ] && [ $((i % per)) -eq 0 ]; then
+      k=$((i / per)); fastdds discovery -i $((n + k)) -l "$ip" -p $((port + k)) > "/tmp/discovery_$k.log" 2>&1 &
+      echo "[fleet] discovery server $((n + k)) at $ip:$((port + k))"; sleep 2
+      export ROS_DISCOVERY_SERVER="$(printf ';%.0s' $(seq 1 $((n + k))))$ip:$((port + k))"   # a server's place in the list is its id
+    fi
+    MBOT_ID=$id /entrypoint.sh "$@" > >(tee "/logs/mbot_$id.log" | grep --line-buffered -E '^\[mbot_stack\]|\[ride\]') 2>&1 &
+    pids+=($!); sleep "${MBOT_STAGGER:-1}"
+  done
+  echo "[fleet] ${#ids[@]} stacks started (${ids[0]}..${ids[-1]})"
+  while ps -o pid= -p "$(IFS=,; echo "${pids[*]}")" > /dev/null; do   # until every stack has ended
+    sleep 60 & wait $!
+    echo "[fleet] up $(grep -l 'nav2 active after' /logs/mbot_*.log 2>/dev/null | wc -l) of ${#ids[@]}, goals reached $(cat /logs/mbot_*.log | grep -c 'Goal succeeded'), rides $(cat /logs/mbot_*.log | grep -c 'out on floor')"
+  done
+  kill $(jobs -p) 2>/dev/null
+  exit 0
+fi
 source /opt/ros/jazzy/setup.bash
 source /opt/mbot_ws/install/setup.bash
-TIMEOUT=${MBOT_START_TIMEOUT:-600}; TRIES=${MBOT_START_TRIES:-5}; S=/tmp/mbot_stack_state; pid=
+TIMEOUT=${MBOT_START_TIMEOUT:-600}; TRIES=${MBOT_START_TRIES:-5}; S=/tmp/mbot_stack_state_${MBOT_ID:-101}; pid=
 stop() {   # SIGTERM: launch shuts its nodes down on it (a script's background job ignores SIGINT); then whatever is left
   [ -n "$pid" ] || return 0
   kill -TERM "$pid" 2>/dev/null
   for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
-  kill -KILL "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; pid=
-  pkill -KILL -P $$ 2>/dev/null; sleep 1   # nodes that outlived launch are this script's children now
+  kill -KILL -- "-$pid" 2>/dev/null; wait "$pid" 2>/dev/null; pid=; sleep 1   # its whole session: nodes that outlived it too
 }
 trap 'stop; exit 0' TERM INT
 # an empty laser_range:= or map_resolution:= is a malformed launch argument: passed only when set
@@ -27,7 +59,7 @@ args=(namespace:=mbot_${MBOT_ID:-101} explore:=${MBOT_EXPLORE:-true} explorer:=$
 [ -n "${MBOT_MAP_RESOLUTION:-}" ] && args+=(map_resolution:=$MBOT_MAP_RESOLUTION)
 for try in $(seq 1 "$TRIES"); do
   rm -f $S.up $S.failed
-  ros2 launch /opt/mbot_stack/mbot_stack.launch.py "${args[@]}" "$@" \
+  setsid ros2 launch /opt/mbot_stack/mbot_stack.launch.py "${args[@]}" "$@" \
     > >(while IFS= read -r line; do   # a bash loop: mawk reads a pipe in blocks, the lines would arrive minutes late
           printf '%s\n' "$line"
           case "$line" in *"Managed nodes are active"*) touch $S.up ;; *"Aborting bringup"*) touch $S.failed ;; esac

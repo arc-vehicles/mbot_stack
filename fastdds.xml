@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- Many robots on one host: Fast DDS gives a participant the first free port of its domain and stops looking after
+     mutation_tries (100 by default): past 25 robots (four participants each) a host's next stack starts and hears nothing.
+     Larger socket buffers for the moments everybody starts. -->
+<profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+  <participant profile_name="mbot" is_default_profile="true">
+    <rtps>
+      <sendSocketBufferSize>1048576</sendSocketBufferSize>
+      <listenSocketBufferSize>4194304</listenSocketBufferSize>
+      <builtin><mutation_tries>2000</mutation_tries></builtin>
+    </rtps>
+  </participant>
+</profiles>

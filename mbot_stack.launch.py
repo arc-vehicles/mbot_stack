@@ -18,7 +18,9 @@ Many robots on one ROS domain (measured: 12 stacks of nine processes each did no
   waits forever (entrypoint.sh restarts a stack that still does not come up).
 """
 import os
+import tempfile
 
+import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, EmitEvent, OpaqueFunction, RegisterEventHandler, TimerAction
@@ -43,7 +45,20 @@ def launch_setup(context):
     # robots on one domain every node is matched, reliably, with every other robot's; kept in the robot's namespace
     remaps = [("/tf", "tf"), ("/tf_static", "tf_static"), ("/parameter_events", "parameter_events")]
 
-    nav2_params = RewrittenYaml(source_file=os.path.join(nav_share, "config", "nav2_params.yaml"), root_key=ns,
+    with open(os.path.join(nav_share, "config", "nav2_params.yaml")) as f:
+        theirs = yaml.safe_load(f)
+    if LaunchConfiguration("explorer").perform(context) == "wavefront":
+        # Other robots about. Their costmaps clear a mark only with a ray that returns from behind it: in a hall a robot that has
+        # driven on stays an obstacle; a ray without a return clears too. Their 9 cm radius is less than the robot (its rear
+        # corners are 16 cm from the axle's middle) and another robot shows only its lidar's head: more room round everything
+        for name, radius, inflation in (("local_costmap", 0.11, 0.25), ("global_costmap", 0.11, 0.30)):
+            costmap = theirs[name][name]["ros__parameters"]
+            costmap["obstacle_layer"]["scan"]["inf_is_valid"] = True
+            costmap["robot_radius"] = radius
+            costmap["inflation_layer"]["inflation_radius"] = inflation
+    ours = tempfile.NamedTemporaryFile("w", prefix="nav2_params_", suffix=".yaml", delete=False)
+    yaml.safe_dump(theirs, ours); ours.close()
+    nav2_params = RewrittenYaml(source_file=ours.name, root_key=ns,
                                 param_rewrites={"topic": "scan", "odom_topic": "odom", "scan_topic": "scan"},
                                 convert_types=True)
     # laser_range (m): slam_toolbox's max_laser_range. The MBot team's 3 m suits their classroom arenas; in a building
@@ -53,6 +68,17 @@ def launch_setup(context):
     if laser_range:
         laser_range = f"{float(laser_range):.1f}"   # slam_toolbox's ranges are doubles: "12" would be an integer
         slam_rewrites.update({"max_laser_range": laser_range, "scan_buffer_maximum_scan_distance": laser_range})
+    if LaunchConfiguration("explorer").perform(context) == "wavefront":
+        # the scan with its rays without a return ending just past the maximum range (building_explorer.py, scan_clear):
+        # slam_toolbox takes those as free up to the maximum
+        slam_rewrites["scan_topic"] = "scan_clear"
+        if laser_range:
+            slam_rewrites["max_laser_range"] = f"{min(float(laser_range), 11.9):.1f}"
+    if laser_range and float(laser_range) > 5.0:
+        # a building: slam_toolbox draws the whole map again from every scan it keeps, each map_update_interval. At the arena's
+        # 1 s and a scan every 0.1 m a robot that drives for minutes costs a whole processor
+        slam_rewrites.update({"map_update_interval": "4.0", "minimum_travel_distance": "0.25", "minimum_travel_heading": "0.35",
+                              "correlation_search_space_resolution": "0.01"})
     # map_resolution (m): slam_toolbox's map cells. Theirs is 1 cm, with 3 m beams 2.6 cm apart; at a building's 12 m the
     # 720 beams are 9 cm apart, a 1 cm map a web of single beams. Empty: theirs.
     map_resolution = LaunchConfiguration("map_resolution").perform(context)
@@ -99,10 +125,9 @@ def launch_setup(context):
     return [
         slam, TimerAction(period=5.0, actions=[slam_configure]), slam_activate,
         container, load,
-        # explorer: the MBot team's two, bruteforce (nearest frontier) or wavefront (nearest frontier reachable through
-        # mapped free space); their README switches between them
-        Node(package="mbot_navigation",
-             executable=LaunchConfiguration("explorer").perform(context) + "_frontier_explorer.py", name="frontier_explorer",
+        # explorer: wavefront is building_explorer.py (the MBot team's, made light, and it rides elevators); bruteforce is theirs
+        Node(**({"executable": "/opt/mbot_stack/building_explorer.py"} if LaunchConfiguration("explorer").perform(context) == "wavefront"
+                else {"package": "mbot_navigation", "executable": "bruteforce_frontier_explorer.py"}), name="frontier_explorer",
              namespace=ns, output="screen", remappings=remaps, parameters=[{"use_sim_time": False}],
              condition=IfCondition(explore)),
     ]
