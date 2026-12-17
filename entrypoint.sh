@@ -7,18 +7,18 @@
 # together, a loaded host) it reports "Aborting bringup" and the stack stays up without navigation for good; a lost
 # answer to launch leaves it waiting silently. So the stack is watched until nav2 reports its nodes active: on
 # "Aborting bringup", or after MBOT_START_TIMEOUT without either, it is started again, MBOT_START_TRIES times; then
-# the container exits 1. The timeout is long on purpose: with ROS 2's default discovery two dozen robots on a host
+# the container exits 1. A stack of which a process crashes later is started again too. The timeout is long on purpose: with ROS 2's default discovery two dozen robots on a host
 # take minutes to find their own nodes, and starting a slow stack again only adds to that traffic (measured: 120 s
 # kept 24 robots restarting for ten minutes). With a discovery server a start takes seconds: 120 is plenty there.
 #
 # MBOT_IDS=101-160 (or 101,103,110-119): all those robots' stacks in this one container, MBOT_STAGGER (1) s apart, each robot's
 #   output in /logs/mbot_<id>.log; the container prints the starts, the elevator rides and, every minute, how many are up.
 #   With ROS_DISCOVERY_SERVER=<this host's own address>:<port> the container runs the Fast DDS discovery servers of its robots
-#   itself, one for every MBOT_PER_DISCOVERY (35) robots: a server that two hundred participants join at once falls behind for
+#   itself, one for every MBOT_PER_DISCOVERY (12) robots: a server that a hundred participants join at once falls behind for
 #   good. The k-th has port + k and the server id <the address's last number> + k; the simulator is told all of them (README).
 if [ -n "${MBOT_IDS:-}" ]; then
   source /opt/ros/jazzy/setup.bash
-  own=; per=${MBOT_PER_DISCOVERY:-35}
+  own=; per=${MBOT_PER_DISCOVERY:-12}
   if [[ "${ROS_DISCOVERY_SERVER:-}" =~ ^([0-9.]+):([0-9]+)$ ]]; then
     ip=${BASH_REMATCH[1]}; port=${BASH_REMATCH[2]}; n=${ip##*.}
     [[ " $(hostname -I) 127.0.0.1 " == *" $ip "* ]] && own=1
@@ -57,18 +57,23 @@ trap 'stop; exit 0' TERM INT
 args=(namespace:=mbot_${MBOT_ID:-101} explore:=${MBOT_EXPLORE:-true} explorer:=${MBOT_EXPLORER:-bruteforce})
 [ -n "${MBOT_LASER_RANGE:-}" ] && args+=(laser_range:=$MBOT_LASER_RANGE)
 [ -n "${MBOT_MAP_RESOLUTION:-}" ] && args+=(map_resolution:=$MBOT_MAP_RESOLUTION)
-for try in $(seq 1 "$TRIES"); do
-  rm -f $S.up $S.failed
+try=0
+while [ $((++try)) -le "$TRIES" ]; do
+  rm -f $S.up $S.failed $S.died
   setsid ros2 launch /opt/mbot_stack/mbot_stack.launch.py "${args[@]}" "$@" \
     > >(while IFS= read -r line; do   # a bash loop: mawk reads a pipe in blocks, the lines would arrive minutes late
           printf '%s\n' "$line"
-          case "$line" in *"Managed nodes are active"*) touch $S.up ;; *"Aborting bringup"*) touch $S.failed ;; esac
+          case "$line" in *"Managed nodes are active"*) touch $S.up ;; *"Aborting bringup"*) touch $S.failed ;; *"process has died"*) touch $S.died ;; esac
         done) 2>&1 &
   pid=$!; t0=$SECONDS
   until [ -f $S.up ] || [ -f $S.failed ] || [ $((SECONDS - t0)) -ge "$TIMEOUT" ] || ! kill -0 $pid 2>/dev/null; do sleep 1; done
   if [ -f $S.up ]; then
     echo "[mbot_stack] mbot_${MBOT_ID:-101}: nav2 active after $((SECONDS - t0)) s (start $try)"
-    wait $pid; exit $?
+    while kill -0 $pid 2>/dev/null && [ ! -f $S.died ]; do sleep 2; done
+    [ -f $S.died ] || { wait $pid; exit $?; }
+    # one of its processes crashed (seen: nav2's, exit code -11): launch carries on without it and the robot stands for good
+    echo "[mbot_stack] mbot_${MBOT_ID:-101}: a process of the stack died: starting again"
+    stop; try=0; continue
   fi
   echo "[mbot_stack] mbot_${MBOT_ID:-101}: nav2 not active after $((SECONDS - t0)) s (start $try of $TRIES): starting again"
   stop; sleep $((RANDOM % 5))

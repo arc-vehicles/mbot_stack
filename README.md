@@ -67,17 +67,17 @@ every minute, how many are up and how many goals they have reached.
 **Fast DDS discovery servers.** With ROS 2's default discovery every process announces itself to every other one, and
 the traffic grows with the square of the number of robots. A discovery server tells each process only of those it
 shares a topic with: a robot's stack knows its own nodes and the simulator, nothing of the other robots, and nothing
-is multicast. Give the container the host's own address and it runs the servers itself, one for every 35 robots
-(`MBOT_PER_DISCOVERY`; one server that two hundred processes join at once never catches up): the k-th at port + k, its
+is multicast. Give the container the host's own address and it runs the servers itself, one for every 12 robots
+(`MBOT_PER_DISCOVERY`; a server that a hundred processes join at once never catches up: of 36 robots on one, 12 came up): the k-th at port + k, its
 server id the address's last number + k.
 
 ```bash
-# on 192.168.1.25: robots 101-200 and their three discovery servers, ids 25, 26, 27
+# on 192.168.1.25: robots 101-200 and their nine discovery servers, ids 25 to 33
 docker run -d --name mbots --network host -e ROS_DOMAIN_ID=101 -e ROS_DISCOVERY_SERVER=192.168.1.25:11811 -e MBOT_IDS=101-200 \
   -e MBOT_START_TIMEOUT=180 -e MBOT_LASER_RANGE=12 -e MBOT_MAP_RESOLUTION=0.05 -e MBOT_EXPLORER=wavefront mbot-stack
 
 # the simulator: every host's servers, each at the place in the list that is its id
-ROS_DISCOVERY_SERVER=$(python3 -c "L=['']*28; [L.__setitem__(25+k, f'192.168.1.25:{11811+k}') for k in range(3)]; print(';'.join(L))") \
+ROS_DISCOVERY_SERVER=$(python3 -c "L=['']*34; [L.__setitem__(25+k, f'192.168.1.25:{11811+k}') for k in range(9)]; print(';'.join(L))") \
   ARCIS_DDS_DOMAIN=101 ARCIS_DDS_SOCKET_MB=16 ./uom_ue5Server.sh /Game/FRB/Building -RobotFloors=1:40,2:20,3:20,4:20 -RobotSpacing=100
 ```
 

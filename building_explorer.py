@@ -303,7 +303,7 @@ class BuildingExplorer(_theirs.WavefrontFrontierExplorer):
         self.stuck += 1
         if self.goal_handle:
             self.goal_handle.cancel_goal_async()
-        self.escape = {"since": self.now(), "yaw": None, "from": None, "back": None, "go": min(1.5, 0.3 + 0.2 * self.stuck)}
+        self.escape = {"since": self.now(), "began": self.now(), "yaw": None, "from": None, "back": None, "go": min(1.5, 0.3 + 0.2 * self.stuck)}
 
     def escape_step(self):
         e = self.escape; t = self.now() - e["since"]
@@ -334,6 +334,7 @@ class BuildingExplorer(_theirs.WavefrontFrontierExplorer):
         elif free > 0.08 and gone < e["go"] and t < 6.0 + 6.0 * e["go"]:
             c.linear.x = min(0.22, free); c.angular.z = 1.5 * err
         else:
+            self.get_logger().info(f"got out: {math.hypot(x - e['back'][0], y - e['back'][1]):.2f} m in {self.now() - e['began']:.0f} s ({self.stuck}. time)")
             self.halt(); self.escape = None; self.navigating = False
             self.moved_at = (x, y, self.now()); self.retry_at = self.now() + 0.2
             return
@@ -609,7 +610,7 @@ class BuildingExplorer(_theirs.WavefrontFrontierExplorer):
                 r["open_since"] = None
             if waited > 75.0:
                 r["calls"] = r.get("calls", 0) + 1
-                return self.give_up("no car came") if r["calls"] > 3 else self.phase("call")
+                return self.give_up("no car came") if r["calls"] > 1 else self.phase("call")
         elif r["phase"] == "enter":
             if u < -0.4 and waited > 0.5 and not self.aisle_clear(bank):     # somebody was quicker, or comes out late
                 self.halt(); r["delay"] = self.rng.uniform(0.0, 2.0)
