@@ -81,8 +81,9 @@ ROS_DISCOVERY_SERVER=$(python3 -c "L=['']*34; [L.__setitem__(25+k, f'192.168.1.2
   ARCIS_DDS_DOMAIN=101 ARCIS_DDS_SOCKET_MB=16 ./uom_ue5Server.sh /Game/FRB/Building -RobotFloors=1:40,2:20,3:20,4:20 -RobotSpacing=100
 ```
 
-At most about **100 robots a host**: a robot takes a quarter of a processor (an EPYC thread) up to there, and several
-times that above 110. `fastdds.xml` lets a host hold more than the 100 processes at which Fast DDS stops looking for a
+At most about **85 robots a host**. The load does not grow evenly: 45 robots took a third of an EPYC 9124 (28 threads), 84 took
+70 %, 95 all of it; of a 124-thread host 80 took a quarter and 120 all. While the stacks start, a small host is full for some
+five minutes. `fastdds.xml` lets a host hold more than the 100 processes at which Fast DDS stops looking for a
 free port (25 robots: the next stack starts and hears nothing).
 
 A tool that lists or echoes topics (`ros2 topic list`) needs `ROS_SUPER_CLIENT=TRUE` beside `ROS_DISCOVERY_SERVER`.
@@ -169,22 +170,26 @@ explorer only takes frontiers it can reach through mapped free space.
 
 ### 500 robots on six hosts
 
-The Robotics Building's four levels, 20 minutes, the simulator on one machine (2x Xeon Silver 4410Y), the stacks in one
-container on each of six hosts (110 robots on each of two large ones, 70 on each of four with an EPYC 9124):
+The Robotics Building's four levels, 22 minutes, the simulator on one machine (2x Xeon Silver 4410Y), the stacks in one
+container on each of six hosts, 80 to 84 robots on each:
 
 | | |
 |---|---|
-| Stacks up | 495 of 500 |
-| Goals reached | 7,369 |
-| Driven | 16.1 km |
-| Elevator rides from one floor to another | 17, a median of 61 s in the car |
+| Stacks up | 500 of 500, the last after about five minutes |
+| Driving, after the start | 80 % of the time; the typical robot 169 m, nine of ten more than 127 m |
+| Stopped for good | 1 |
+| Goals reached | 12,754 |
+| Driven | 82 km |
+| Elevator rides from one floor to another | 51, by 48 robots |
 | Robots that fell | none (low boards stand across the stairs and exits) |
-| Simulator | 19 to 22 frames a second, every lidar at its 5.5 scans a second |
-| Network out of the simulator | 180 Mb/s |
-| A robot's stack | a quarter of an EPYC thread, 0.27 GB |
+| Simulator | 17 frames a second, every lidar at 5 scans a second |
+| Network out of the simulator | 200 Mb/s |
+| A robot's stack | 0.2 to 0.3 of an EPYC thread, 0.27 GB |
 
-Two elevators are few for 500 robots: most that wanted one gave up waiting and went on exploring their floor, and three
-stayed in a car for minutes.
+A stack that is up is not a robot that drives: an earlier run of the same day had 495 stacks up, and the typical robot drove a
+tenth of the time, its nose on a wall or against another robot (what was changed: the notes above). Look at how far they go.
+
+Two elevators are few for 500 robots: most that want one give up waiting and go on exploring their floor.
 
 ## Watching a robot
 
