@@ -587,6 +587,8 @@ class BuildingExplorer(_theirs.WavefrontFrontierExplorer):
         elif r["phase"] == "call":
             if waited > 0.4 and self.doors_open(bank):         # no need to press: a car stands here
                 return self.phase("wait")
+            if t - r.get("open_at", -1e9) < 6.0:               # it is leaving: a press now would open its doors again
+                return self.face(False)
             up = r["to"] > self.floor
             ok = self.press(f"{bank}_{self.floor}_{'up' if up else 'down'}")
             if ok is False:
@@ -598,7 +600,7 @@ class BuildingExplorer(_theirs.WavefrontFrontierExplorer):
         elif r["phase"] == "wait":
             self.face(False)
             if self.doors_open(bank):
-                r["open_since"] = r.get("open_since") or t
+                r["open_since"] = r.get("open_since") or t; r["open_at"] = t
                 if not self.aisle_clear(bank):
                     r["clear_since"] = None
                 elif not r.get("clear_since"):
@@ -629,6 +631,8 @@ class BuildingExplorer(_theirs.WavefrontFrontierExplorer):
             if waited > 30.0 or t - r["stuck"] > 5.0 or (u < 0.0 and waited > 4.0 and not self.doors_open(bank)):
                 return self.phase("back_out")
         elif r["phase"] == "park":
+            if self.there(bank):
+                return self.leave()
             row, wall = r["place"]
             if math.hypot(u - row, side - wall) > 0.35:
                 pu, pt = self.seen_at(bank)
@@ -657,11 +661,8 @@ class BuildingExplorer(_theirs.WavefrontFrontierExplorer):
                 self.phase("press_floor")             # in the car there is nothing else to do
         elif r["phase"] == "ride":
             self.face(True)
-            if self.jamb == r["to"] and t - self.tags_at < 1.5 and self.doors_open(bank):      # the number on the door's jamb
-                self.reset_map.call_async(Reset.Request(pause_new_measurements=False))
-                self.map = None; self.grid_of = None; self.landing = {}
-                self.floor = r["to"]; self.floor_since = t
-                return self.phase("leave")
+            if self.there(bank):
+                return self.leave()
             if waited > 120.0:
                 return self.phase("press_floor")
         elif r["phase"] == "leave":
@@ -676,9 +677,23 @@ class BuildingExplorer(_theirs.WavefrontFrontierExplorer):
             if u < -0.9 and (d < 0.2 or blocked or waited > 15.0):
                 return self.off()
             if u > 0.2 and waited > 8.0 and not self.doors_open(bank):
-                r["to"] = self.floor; r["middle"] = False; return self.phase("press_floor")      # the doors closed on it: open them again
+                # the doors closed on it: open them again, or, gone already, back to a side wall: from the middle of the car it
+                # keeps in all who stand behind it
+                r["to"] = self.floor; r["middle"] = False; r["parked"] = False; r["turned"] = False; r["place"] = None
+                return self.phase("press_floor")
         if t - r["began"] > 420.0 and u < -0.3:
             self.give_up("too long")
+
+    def there(self, bank):
+        """The doors stand open on its floor: the number on the door's jamb."""
+        return self.jamb == self.ride["to"] and self.now() - self.tags_at < 1.5 and self.doors_open(bank)
+
+    def leave(self):
+        if self.floor != self.ride["to"] or self.map is not None:
+            self.reset_map.call_async(Reset.Request(pause_new_measurements=False))
+            self.map = None; self.grid_of = None; self.landing = {}
+            self.floor = self.ride["to"]; self.floor_since = self.now()
+        self.phase("leave")
 
     def off(self):
         r = self.ride; self.halt()
